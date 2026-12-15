@@ -305,7 +305,7 @@ private fun PlantCard(p: Plant, today: LocalDate, onOpen: (Plant) -> Unit, onWat
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    "${p.species.name} · pot ${p.pot.label}",
+                    "${p.species.name} · pot ${p.pot.label} · ${formatMl(p.waterMl)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -383,6 +383,7 @@ private fun EditScreen(
     var name by remember { mutableStateOf(original?.name ?: "") }
     var speciesId by remember { mutableStateOf(original?.speciesId ?: "autre") }
     var pot by remember { mutableStateOf(original?.pot ?: PotSize.M) }
+    var place by remember { mutableStateOf(original?.place ?: Place.COOL) }
     var custom by remember { mutableStateOf(original?.customDays != null) }
     var customDays by remember { mutableStateOf(original?.intervalDays ?: 10) }
     var photo by remember { mutableStateOf(original?.photoPath) }
@@ -394,7 +395,8 @@ private fun EditScreen(
     var confirmDelete by remember { mutableStateOf(false) }
 
     val species = Catalog.byId(speciesId)
-    val computed = computedInterval(species, pot)
+    val computed = computedInterval(species, pot, place)
+    val waterMl = estimatedMl(species, pot, place)
     val interval = if (custom) customDays else computed
     val nextDate = LocalDate.now().minusDays(daysAgo.toLong()).plusDays(interval.toLong())
 
@@ -510,6 +512,45 @@ private fun EditScreen(
                 }
             }
 
+            // Lieu d'hivernage
+            Label("Où passe-t-elle l'hiver ?")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Place.values().forEach { pl ->
+                    val content: @Composable () -> Unit = {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(pl.label, fontWeight = FontWeight.Bold, fontSize = 13.sp, textAlign = TextAlign.Center)
+                            Text(pl.detail, fontSize = 11.sp)
+                        }
+                    }
+                    if (pl == place) {
+                        Button(
+                            onClick = { place = pl; if (custom) customDays = computedInterval(species, pot, pl) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(6.dp)
+                        ) { content() }
+                    } else {
+                        OutlinedButton(
+                            onClick = { place = pl; if (custom) customDays = computedInterval(species, pot, pl) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(6.dp)
+                        ) { content() }
+                    }
+                }
+            }
+            if (tooCold(species, place)) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFEBEE)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "⚠️ ${species.name} souffre en dessous de ${species.minTemp} °C. Un garage à 5-10 °C risque de l'abîmer : une pièce chauffée serait plus sûre.",
+                        color = Late,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
             // Fréquence
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)),
@@ -521,9 +562,18 @@ private fun EditScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
+                    Text(
+                        "Environ ${formatMl(waterMl).removePrefix("≈ ")} par arrosage",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        "Volume estimé d'après la taille du pot. Arrête dès que l'eau ressort par le dessous et vide la soucoupe.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (custom) "Réglé à la main" else "Calculé (espèce + pot)",
+                            if (custom) "Réglé à la main" else "Calculé (espèce, pot, lieu)",
                             modifier = Modifier.weight(1f)
                         )
                         Switch(
@@ -563,6 +613,7 @@ private fun EditScreen(
                             name = name.trim().ifEmpty { species.name },
                             speciesId = speciesId,
                             pot = pot,
+                            place = place,
                             customDays = if (custom) customDays else null,
                             photoPath = photo,
                             lastWatered = lastWatered,
@@ -595,7 +646,7 @@ private fun EditScreen(
                                 .fillMaxWidth()
                                 .clickable {
                                     speciesId = s.id
-                                    if (custom) customDays = computedInterval(s, pot)
+                                    if (custom) customDays = computedInterval(s, pot, place)
                                     showSpecies = false
                                 }
                                 .padding(vertical = 10.dp),
@@ -606,7 +657,7 @@ private fun EditScreen(
                             Column {
                                 Text(s.name, fontWeight = if (s.id == speciesId) FontWeight.Bold else FontWeight.Normal)
                                 Text(
-                                    "≈ tous les ${s.baseDays} j (pot moyen)",
+                                    "≈ tous les ${s.days(place)} j (pot M, ${place.label.lowercase()})",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -741,7 +792,7 @@ private fun SettingsScreen(plants: List<Plant>, onBack: () -> Unit, onChanged: (
             HorizontalDivider()
 
             Text(
-                "Les fréquences sont des repères pour l'hiver en intérieur chauffé. Vérifie au doigt : si le terreau est encore humide à 2-3 cm, reporte.",
+                "Fréquences et volumes sont des repères recoupés avec Truffaut, Jardiner Malin, Futura, consoGlobe et le Jardin botanique de Montréal. Aucune source ne donne de règle universelle : vérifie au doigt et reporte si le terreau est encore humide à 2-3 cm.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
