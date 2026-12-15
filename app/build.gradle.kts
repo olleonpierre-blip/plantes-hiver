@@ -28,16 +28,12 @@ android {
             keyPassword = "android"
         }
     }
-    // Clé release : fournie par GitHub Actions (secrets), jamais stockée dans le dépôt
-    val releaseKeystore = file("release.keystore")
-    val releasePassword = System.getenv("KEYSTORE_PASSWORD")
-    if (releaseKeystore.exists() && !releasePassword.isNullOrEmpty()) {
-        signingConfigs.create("release") {
-            storeFile = releaseKeystore
-            storePassword = releasePassword
-            keyAlias = "plantes"
-            keyPassword = releasePassword
-        }
+    // Clé release rangée dans le dépôt (choix assumé : appli perso, enjeu faible)
+    signingConfigs.create("release") {
+        storeFile = file("release.keystore")
+        storePassword = "plantes-hiver"
+        keyAlias = "plantes"
+        keyPassword = "plantes-hiver"
     }
 
     buildTypes {
@@ -48,7 +44,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            signingConfig = signingConfigs.findByName("release")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
