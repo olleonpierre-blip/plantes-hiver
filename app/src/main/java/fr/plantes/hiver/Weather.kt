@@ -92,7 +92,7 @@ data class Forecast(val fetchedAt: Long, val days: List<DayWeather>) {
     fun past(today: LocalDate = LocalDate.now()) = days.filter { it.date.isBefore(today) }
 }
 
-/** Open-Meteo : 7 jours passés + 16 jours de prévision, mis en cache par commune. */
+/** Open-Meteo : 30 jours passés + 16 jours de prévision, mis en cache par commune. */
 object WeatherRepo {
     private const val FRESH_MS = 3 * 3_600_000L
 
@@ -118,7 +118,7 @@ object WeatherRepo {
                 Locale.US,
                 "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f" +
                     "&daily=temperature_2m_min,temperature_2m_max,precipitation_sum,et0_fao_evapotranspiration" +
-                    "&past_days=7&forecast_days=16&timezone=Europe%%2FParis",
+                    "&past_days=30&forecast_days=16&timezone=Europe%%2FParis",
                 c.lat, c.lon
             )
             val raw = httpGet(url)
@@ -158,6 +158,7 @@ object Advisor {
     const val ALERT_DAYS = 3    // alerte « à rentrer » si froid dans les 3 prochains jours
     const val OUT_DAYS = 15     // « peut ressortir » si aucun froid sur 15 jours
     private val SPRING = 3..6   // on ne propose de ressortir que de mars à juin
+    const val HEAT = 32.0       // forte chaleur (°C)
 
     fun threshold(s: Species): Double = s.minTemp + MARGIN
 
@@ -187,7 +188,14 @@ object Advisor {
                     AdviceLevel.WATCH,
                     "Froid possible ${dayLabel(later.date, today)} (${deg(later.tmin!!)})"
                 )
-                else -> Advice(AdviceLevel.OK, "Peut rester dehors (min ${deg(next.minOf { it.tmin!! })} sur 16 j)")
+                else -> {
+                    val hot = next.take(ALERT_DAYS).firstOrNull { (it.tmax ?: 0.0) >= HEAT }
+                    if (hot != null) Advice(
+                        AdviceLevel.WATCH,
+                        "Forte chaleur ${dayLabel(hot.date, today)} (${deg(hot.tmax!!)}) : arrosage le matin"
+                    )
+                    else Advice(AdviceLevel.OK, "Peut rester dehors (min ${deg(next.minOf { it.tmin!! })} sur 16 j)")
+                }
             }
         } else {
             val window = next.take(OUT_DAYS)
@@ -289,6 +297,7 @@ object Meteo {
             notify(ctx, NOTIF_OUT, "🌱 Elles peuvent ressortir", out.map { "${it.species.emoji} ${it.name}" })
             out.forEach { Prefs.setOutNotifiedDay(ctx, it.id, today.toEpochDay()) }
         }
+        Reminders.reschedule(ctx)  // les dates d'arrosage dehors ont pu bouger
         return true
     }
 
@@ -330,5 +339,78 @@ class MeteoWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
     override suspend fun doWork(): Result {
         val ok = withContext(Dispatchers.IO) { Meteo.runCheck(applicationContext) }
         return if (ok || runAttemptCount >= 4) Result.success() else Result.retry()
+    }
+}
+
+// ---------- Arrosage dehors : bilan hydrique ----------
+
+/**
+ * dueDate = jour où le pot aura consommé la moitié de sa réserve (null = pas sur l'horizon).
+ * deficitMl = eau manquante à la fin d'hier ; waterMl = eau à apporter le jour J.
+ */
+data class OutdoorPlan(
+    val dueDate: LocalDate?,
+    val waterMl: Int,
+    val deficitMl: Int,
+    val triggerMl: Int,
+    val reserveMl: Int,
+    val horizonEnd: LocalDate
+)
+
+/**
+ * Pot = réservoir. Chaque jour : déficit += évaporation − pluie, borné entre 0 et la réserve.
+ * Hypothèses : terrasse en plein soleil, pluie reçue, terreau standard.
+ * Voir docs/arrosage-dehors.md.
+ */
+object OutdoorModel {
+    const val SOIL_SHARE = 0.25  // réserve utile = 25 % du volume du pot
+    const val TRIGGER = 0.5      // on arrose quand la moitié est consommée
+    const val FOLIAGE = 1.5      // la plante déborde du pot
+    const val TERRACE = 1.2      // chaleur renvoyée par la terrasse et les murs
+    const val RAIN_EFF = 0.7     // part de la pluie qui arrive dans le pot
+
+    fun potArea(p: PotSize): Double = when (p) {
+        PotSize.S -> 0.008
+        PotSize.M -> 0.02
+        PotSize.L -> 0.05
+        PotSize.XL -> 0.1
+    }
+
+    fun kc(s: Species): Double = if (s.dry) 0.5 else 0.8
+
+    /** Perte en ml pour une ET0 donnée (mm). */
+    fun lossMl(p: Plant, et0: Double): Double = et0 * kc(p.species) * potArea(p.pot) * FOLIAGE * TERRACE * 1000
+
+    fun plan(p: Plant, f: Forecast, today: LocalDate = LocalDate.now()): OutdoorPlan? {
+        val start = p.lastWateredDate()
+        val days = f.days.filter { !it.date.isBefore(start) }.sortedBy { it.date }
+        if (days.isEmpty()) return null
+        val reserve = p.pot.litres * 1000 * SOIL_SHARE
+        val trigger = reserve * TRIGGER
+        val area = potArea(p.pot)
+
+        var deficit = 0.0
+        var deficitNow = 0.0
+        var due: LocalDate? = null
+        var dueMl = 0.0
+        for (d in days) {
+            val loss = lossMl(p, d.et0 ?: 0.0)
+            val rain = (d.rain ?: 0.0) * area * RAIN_EFF * 1000
+            deficit = (deficit + loss - rain).coerceIn(0.0, reserve)
+            if (d.date.isBefore(today)) deficitNow = deficit
+            if (due == null && deficit >= trigger) {
+                due = d.date
+                dueMl = deficit
+            }
+        }
+        fun round50(x: Double) = (Math.round(x / 50.0) * 50).toInt().coerceAtLeast(50)
+        return OutdoorPlan(
+            dueDate = due,
+            waterMl = round50(if (due != null) dueMl else trigger),
+            deficitMl = deficitNow.toInt(),
+            triggerMl = trigger.toInt(),
+            reserveMl = reserve.toInt(),
+            horizonEnd = days.last().date
+        )
     }
 }

@@ -57,7 +57,7 @@ object Reminders {
         val am = ctx.getSystemService(AlarmManager::class.java)
         val pi = alarmIntent(ctx)
         am.cancel(pi)
-        val plants = PlantStore.load(ctx).filter { it.waterReminders }
+        val plants = PlantStore.load(ctx)
         if (plants.isEmpty()) return
         val next = plants.minOf { fireTime(ctx, it) }
         val at = max(next, System.currentTimeMillis() + 5_000L)
@@ -67,7 +67,8 @@ object Reminders {
 
     fun onAlarm(ctx: Context) {
         val now = System.currentTimeMillis()
-        val due = PlantStore.load(ctx).filter { it.waterReminders && fireTime(ctx, it) <= now + 60_000L }
+        // isDue() : une plante dehors dont la pluie a entre-temps rempli le pot n'est plus signalée
+        val due = PlantStore.load(ctx).filter { fireTime(ctx, it) <= now + 60_000L && it.isDue() }
         if (due.isNotEmpty()) {
             notify(ctx, due)
             val ids = due.map { it.id }.toSet()

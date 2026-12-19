@@ -209,10 +209,10 @@ private fun HomeScreen(
     val advices = plants.associate { it.id to Advisor.advise(it, state.forecastFor(it.commune), today) }
 
     val cold = plants.filter { advices[it.id]?.level == AdviceLevel.DANGER }
-    val inside = plants.filter { it.place == Place.INSIDE }
-    val due = inside.filter { it.isDue(today) }.sortedBy { it.daysLeft(today) }
-    val later = inside.filterNot { it.isDue(today) }.sortedBy { it.daysLeft(today) }
-    val outside = plants.filter { it.place == Place.OUTSIDE && it !in cold }
+    val due = plants.filter { it.isDue(today) && it !in cold }.sortedBy { it.daysLeft(today) }
+    val later = plants.filter { it.place == Place.INSIDE && !it.isDue(today) }.sortedBy { it.daysLeft(today) }
+    val outside = plants.filter { it.place == Place.OUTSIDE && !it.isDue(today) && it !in cold }
+        .sortedBy { it.daysLeft(today) }
 
     fun undoable(p: Plant, message: String) {
         scope.launch {
@@ -223,8 +223,12 @@ private fun HomeScreen(
     }
     val water: (Plant) -> Unit = { p ->
         actions.onWater(p)
-        val next = LocalDate.now().plusDays(p.intervalDays.toLong())
-        undoable(p, "${p.name} arrosée. Prochaine fois : ${next.format(dateFr)}")
+        if (p.place == Place.OUTSIDE && p.weatherBased) {
+            undoable(p, "${p.name} arrosée. Prochaine fois : selon la météo")
+        } else {
+            val next = LocalDate.now().plusDays(p.intervalDays.toLong())
+            undoable(p, "${p.name} arrosée. Prochaine fois : ${next.format(dateFr)}")
+        }
     }
     val move: (Plant, Place) -> Unit = { p, pl ->
         actions.onMove(p, pl)
@@ -336,6 +340,7 @@ private fun WeatherBanner(state: AppState, onPick: () -> Unit) {
 }
 
 private val dayShort: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE", Locale.FRENCH)
+private val dayShortDate: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.FRENCH)
 
 @Composable
 private fun DayBox(d: DayWeather, modifier: Modifier) {
@@ -422,16 +427,25 @@ private fun PlantCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(4.dp))
-                if (p.waterReminders) {
+                run {
                     val status: String
                     val color: Color
+                    val o = p.outdoor
                     when {
+                        p.place == Place.OUTSIDE && o != null && o.dueDate == null -> {
+                            status = "💧 Rien avant ${o.horizonEnd.format(dayShortDate)}"; color = Green
+                        }
                         d < 0 -> { status = "💧 En retard de ${-d} j"; color = Late }
                         d == 0L -> { status = "💧 Aujourd'hui"; color = Today }
                         d == 1L -> { status = "💧 Demain"; color = Green }
                         else -> { status = "💧 Dans $d jours"; color = Green }
                     }
-                    Text(status, color = color, fontWeight = FontWeight.SemiBold)
+                    val suffix = when {
+                        p.weatherBased -> " · météo"
+                        p.place == Place.OUTSIDE -> " · sans météo"
+                        else -> ""
+                    }
+                    Text(status + suffix, color = color, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
                     LinearProgressIndicator(
                         progress = { p.waterLevel(today) },
@@ -445,11 +459,10 @@ private fun PlantCard(
             }
             Spacer(Modifier.width(10.dp))
             when {
-                p.place == Place.OUTSIDE -> {
-                    val urgent = advice?.level == AdviceLevel.DANGER
+                p.place == Place.OUTSIDE && advice?.level == AdviceLevel.DANGER -> {
                     Button(
                         onClick = { onMove(p, Place.INSIDE) },
-                        colors = ButtonDefaults.buttonColors(containerColor = if (urgent) Late else Green),
+                        colors = ButtonDefaults.buttonColors(containerColor = Late),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                     ) { Text("🏠 Rentrer") }
                 }
@@ -795,10 +808,36 @@ private fun EditScreen(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        "🌧️ Dehors : pas de rappel d'arrosage pour l'instant. La prochaine version le calculera d'après la pluie et l'évaporation de ta commune.",
-                        modifier = Modifier.padding(14.dp)
+                    val previewOut = Plant(
+                        id = "", name = name, speciesId = speciesId, pot = pot, place = Place.OUTSIDE,
+                        commune = commune, customDays = null, photoPath = null,
+                        lastWatered = System.currentTimeMillis() - daysAgo * 86_400_000L, snoozeUntil = null
                     )
+                    val plan = state.forecastFor(commune)?.let { OutdoorModel.plan(previewOut, it) }
+                    val reserve = (pot.litres * 1000 * OutdoorModel.SOIL_SHARE).roundToInt()
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("🌞 Terrasse au soleil, pluie comprise", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Calcul quotidien d'après la pluie et l'évaporation de la commune. Réserve du pot ≈ $reserve ml : " +
+                                "arrosage quand la moitié est consommée.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        val due = plan?.dueDate
+                        when {
+                            plan == null -> Text(
+                                "Sans météo pour l'instant : un arrosage tous les ${computedInterval(species, pot, Place.OUTSIDE)} j par défaut.",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            due == null -> Text(
+                                "Aucun arrosage nécessaire d'ici le ${plan.horizonEnd.format(dateFr)}",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            else -> Text(
+                                "Prochain arrosage estimé : ${due.format(dateFr)} (${formatMl(plan.waterMl)})",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             } else Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)),
@@ -841,7 +880,7 @@ private fun EditScreen(
             // Dernier arrosage
             Label("Dernier arrosage")
             Stepper(daysAgo, 0..90, 1, whenLabel(daysAgo)) { daysAgo = it }
-            Text(
+            if (place == Place.INSIDE) Text(
                 "Prochain arrosage : ${nextDate.format(dateFr)}",
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold

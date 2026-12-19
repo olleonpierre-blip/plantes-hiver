@@ -86,6 +86,8 @@ class MainActivity : ComponentActivity() {
                 Meteo.loadAll(ctx, network = true, force = force && !check)
             }
             forecasts.value = map
+            reload()                      // recalcule l'arrosage des plantes dehors
+            Reminders.reschedule(ctx)
             val ok = map.isNotEmpty()
             weatherLoading.value = false
             if (force && !ok && defaultCommune.value != null) {

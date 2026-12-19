@@ -1,6 +1,6 @@
 # Fonction suivante : arrosage des plantes dehors selon la météo
 
-Statut : conception, rien de codé. Les données utiles (pluie et évapotranspiration ET0 sur 7 jours passés et 16 jours à venir) sont déjà téléchargées par la version 1.1.
+Statut : codé dans la version 1.0.5 (`OutdoorModel` dans Weather.kt). Données : pluie et évapotranspiration ET0 sur les 30 jours passés et les 16 jours à venir (Open-Meteo).
 
 ## Principe : un bilan hydrique par pot
 
@@ -9,7 +9,7 @@ Chaque pot est traité comme un petit réservoir.
 - **Réserve utile** du pot ≈ 25 % de son volume (terreau standard). Exemples : pot M (2 L) → 500 ml, pot XL (15 L) → 3,75 L.
 - **Pertes du jour** = ET0 (mm) × Kc × surface évaporante (m²) × 1000 → en ml.
   - Kc (coefficient de la plante) : 0,5 pour les plantes grasses ou en repos (`dry`), 0,8 pour les autres.
-  - Surface évaporante : la surface du pot × un facteur de feuillage (1,5 par défaut), parce qu'une plante déborde de son pot.
+  - Surface évaporante : la surface du pot × un facteur de feuillage (1,5), parce qu'une plante déborde de son pot, × un facteur terrasse plein soleil (1,2) pour la chaleur renvoyée par le sol et les murs.
   - Surface du pot : S ≈ 0,008 m², M ≈ 0,02 m², L ≈ 0,05 m², XL ≈ 0,1 m².
 - **Apport de la pluie** = pluie (mm) × surface du pot × 1000 × 0,7 (une partie rebondit sur le feuillage). L'apport est nul si la plante est à l'abri de la pluie.
 - **Déficit** : chaque jour, déficit = déficit + pertes − pluie, borné entre 0 et la réserve. Le surplus s'écoule par le trou du pot.
@@ -22,12 +22,17 @@ Chaque pot est traité comme un petit réservoir.
 - **Après un arrosage** coché « Arrosée », le déficit repart de 0.
 - **Notification** : la même que pour les plantes rentrées, avec le volume calculé.
 
-## Points à trancher avant de coder
+## Décisions prises
 
-1. **Abri de la pluie** : ajouter une option par plante, « sous un avant-toit / à l'abri de la pluie » ? C'est indispensable, car sans elle le calcul surestime la pluie reçue.
-2. **Point de départ** : à la sortie d'une plante, considérer le pot plein (déficit 0) ou repartir de la date du dernier arrosage ?
-3. **Canicule** : ajouter une alerte au-dessus d'un certain seuil, par exemple 32 °C ?
-4. **Calibrage** : le modèle est simplifié. Il faudra le comparer pendant 2 ou 3 semaines au test du doigt, puis ajuster le facteur de feuillage et le Kc.
+- Toutes les plantes dehors reçoivent la pluie (pas d'option « à l'abri »).
+- Une plante qui sort garde la date de son dernier arrosage : le bilan part de cette date.
+- Hypothèse unique : terrasse en plein soleil.
+- Forte chaleur : avertissement sur la carte si au moins 32 °C sont prévus dans les 3 jours (l'ET0 tient déjà compte de la chaleur dans le calcul).
+- Sans météo (pas de commune ou pas de réseau) : on revient à l'intervalle fixe « pièce chauffée » de l'espèce.
+
+## À calibrer
+
+Comparer pendant 2 ou 3 semaines avec le test du doigt, puis ajuster FOLIAGE, TERRACE et Kc.
 
 ## Limites connues
 

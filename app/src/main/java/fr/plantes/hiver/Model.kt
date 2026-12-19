@@ -147,29 +147,38 @@ data class Plant(
     val customDays: Int?,      // intervalle forcé à la main (null = calculé)
     val photoPath: String?,
     val lastWatered: Long,     // epoch ms
-    val snoozeUntil: Long?     // rappel reporté jusqu'à (epoch ms)
+    val snoozeUntil: Long?,    // rappel reporté jusqu'à (epoch ms)
+    val outdoor: OutdoorPlan? = null  // calculé au chargement (dehors + météo), jamais sauvegardé
 ) {
     val species: Species get() = Catalog.byId(speciesId)
     val intervalDays: Int get() = customDays ?: computedInterval(species, pot, place)
-    val waterMl: Int get() = estimatedMl(species, pot, place)
+    val waterMl: Int get() = outdoor?.waterMl ?: estimatedMl(species, pot, place)
 
-    /** Rappels d'arrosage : seulement pour les plantes rentrées (dehors : calcul météo à venir). */
-    val waterReminders: Boolean get() = place == Place.INSIDE
+    /** Vrai si l'arrosage dehors est calculé d'après la météo (sinon : intervalle fixe). */
+    val weatherBased: Boolean get() = place == Place.OUTSIDE && outdoor != null
 
     fun communeOrDefault(ctx: Context): Commune? = commune ?: Prefs.defaultCommune(ctx)
 
     fun lastWateredDate(): LocalDate =
         Instant.ofEpochMilli(lastWatered).atZone(ZoneId.systemDefault()).toLocalDate()
 
-    fun nextDueDate(): LocalDate = lastWateredDate().plusDays(intervalDays.toLong())
+    fun nextDueDate(): LocalDate {
+        val o = outdoor
+        return if (place == Place.OUTSIDE && o != null) o.dueDate ?: o.horizonEnd.plusDays(1)
+        else lastWateredDate().plusDays(intervalDays.toLong())
+    }
 
     fun daysLeft(today: LocalDate = LocalDate.now()): Long =
         ChronoUnit.DAYS.between(today, nextDueDate())
 
-    fun isDue(today: LocalDate = LocalDate.now()): Boolean = waterReminders && daysLeft(today) <= 0
+    fun isDue(today: LocalDate = LocalDate.now()): Boolean = daysLeft(today) <= 0
 
     /** 1 = vient d'être arrosée, 0 = à arroser. */
     fun waterLevel(today: LocalDate = LocalDate.now()): Float {
+        val o = outdoor
+        if (place == Place.OUTSIDE && o != null) {
+            return (1f - o.deficitMl.toFloat() / o.triggerMl.toFloat()).coerceIn(0f, 1f)
+        }
         val left = daysLeft(today).coerceIn(0L, intervalDays.toLong())
         return left.toFloat() / intervalDays.toFloat()
     }
@@ -185,7 +194,7 @@ object PlantStore {
         if (!f.exists()) return emptyList()
         try {
             val arr = JSONArray(f.readText())
-            (0 until arr.length()).map { fromJson(arr.getJSONObject(it)) }
+            (0 until arr.length()).map { withOutdoor(ctx, fromJson(arr.getJSONObject(it))) }
         } catch (e: Exception) {
             emptyList()
         }
@@ -203,10 +212,16 @@ object PlantStore {
 
     fun update(ctx: Context, transform: (List<Plant>) -> List<Plant>): List<Plant> =
         synchronized(lock) {
-            val updated = transform(load(ctx))
-            save(ctx, updated)
-            updated
+            save(ctx, transform(load(ctx)))
+            load(ctx)  // relu pour recalculer les plans d'arrosage dehors
         }
+
+    /** Plantes dehors : bilan hydrique d'après la météo en cache de leur commune. */
+    private fun withOutdoor(ctx: Context, p: Plant): Plant {
+        if (p.place != Place.OUTSIDE) return p
+        val f = p.communeOrDefault(ctx)?.let { WeatherRepo.cached(ctx, it) }
+        return p.copy(outdoor = f?.let { OutdoorModel.plan(p, it) })
+    }
 
     private fun toJson(p: Plant): JSONObject = JSONObject().apply {
         put("id", p.id)
