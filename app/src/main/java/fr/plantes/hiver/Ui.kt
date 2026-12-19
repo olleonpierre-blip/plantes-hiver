@@ -238,16 +238,7 @@ private fun HomeScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = {
-                    Column {
-                        Text("💧 À boire !", fontWeight = FontWeight.Bold)
-                        Text(
-                            "…crient tes plantes, été comme hiver",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontStyle = FontStyle.Italic
-                        )
-                    }
-                },
+                title = { Text("💧 À boire !", fontWeight = FontWeight.Bold) },
                 actions = {
                     IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, contentDescription = "Réglages") }
                 },

@@ -1,7 +1,5 @@
 # 💧 À boire !
 
-*…crient tes plantes, été comme hiver.*
-
 Appli Android 100 % locale pour ne pas oublier d'arroser les plantes rentrées pour l'hiver.
 
 - Une fiche par plante : photo, espèce (36 au choix), taille du pot.
