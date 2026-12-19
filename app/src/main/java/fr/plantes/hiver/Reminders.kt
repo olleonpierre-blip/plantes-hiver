@@ -101,7 +101,7 @@ object Reminders {
         if (!notificationsAllowed(ctx)) return
 
         val lines = plants.map { "${it.species.emoji} ${it.name} · ${formatMl(it.waterMl)}" }
-        val title = if (plants.size == 1) "💧 ${plants[0].name} a soif" else "💧 ${plants.size} plantes ont soif"
+        val title = if (plants.size == 1) "💧 ${plants[0].name} réclame à boire !" else "🍻 Tournée générale : ${plants.size} plantes ont soif"
         val ids = plants.map { it.id }.toTypedArray()
 
         val open = Intent(ctx, MainActivity::class.java).apply {

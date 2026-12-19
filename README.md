@@ -1,4 +1,6 @@
-# 🪴 Plantes d'hiver
+# 💧 À boire !
+
+*…crient tes plantes, été comme hiver.*
 
 Appli Android 100 % locale pour ne pas oublier d'arroser les plantes rentrées pour l'hiver.
 
@@ -16,7 +18,7 @@ Aucune donnée ne quitte le téléphone : pas de compte, pas d'accès Internet.
 2. Onglet **Releases** : sur le téléphone, télécharger `plantes-hiver.apk`.
 3. Ouvrir le fichier. Android demande d'autoriser l'installation depuis le navigateur ou « Mes fichiers » : accepter.
 4. Au premier lancement, autoriser les notifications.
-5. Conseil Samsung : Paramètres › Applications › Plantes d'hiver › Batterie › **Non restreinte**.
+5. Conseil Samsung : Paramètres › Applications › À boire ! › Batterie › **Non restreinte**.
 
 Les mises à jour s'installent par-dessus la version précédente sans perdre les plantes, car l'appli est toujours signée avec la même clé (`app/debug.keystore`).
 

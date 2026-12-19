@@ -43,7 +43,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
-          name: Plantes d'hiver 1.0.${{ github.run_number }}
+          name: À boire ! 1.0.${{ github.run_number }}
           body: "Sur ton téléphone : télécharge plantes-hiver.apk ci-dessous puis ouvre-le pour l'installer."
           files: plantes-hiver.apk
           make_latest: true

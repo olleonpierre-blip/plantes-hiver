@@ -238,7 +238,16 @@ private fun HomeScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("🪴 Mes plantes d'hiver", fontWeight = FontWeight.Bold) },
+                title = {
+                    Column {
+                        Text("💧 À boire !", fontWeight = FontWeight.Bold)
+                        Text(
+                            "…crient tes plantes, été comme hiver",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontStyle = FontStyle.Italic
+                        )
+                    }
+                },
                 actions = {
                     IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, contentDescription = "Réglages") }
                 },
@@ -1101,7 +1110,7 @@ private fun SettingsScreen(state: AppState, actions: AppActions, onBack: () -> U
 
             Label("Rappels fiables sur Samsung")
             Text(
-                "Pour que Samsung n'endorme pas l'appli : Paramètres › Applications › Plantes d'hiver › Batterie › « Non restreinte ».",
+                "Pour que Samsung n'endorme pas l'appli : Paramètres › Applications › À boire ! › Batterie › « Non restreinte ».",
                 style = MaterialTheme.typography.bodyMedium
             )
             OutlinedButton(
