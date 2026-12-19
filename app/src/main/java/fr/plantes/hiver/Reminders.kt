@@ -57,7 +57,7 @@ object Reminders {
         val am = ctx.getSystemService(AlarmManager::class.java)
         val pi = alarmIntent(ctx)
         am.cancel(pi)
-        val plants = PlantStore.load(ctx)
+        val plants = PlantStore.load(ctx).filter { it.waterReminders }
         if (plants.isEmpty()) return
         val next = plants.minOf { fireTime(ctx, it) }
         val at = max(next, System.currentTimeMillis() + 5_000L)
@@ -67,7 +67,7 @@ object Reminders {
 
     fun onAlarm(ctx: Context) {
         val now = System.currentTimeMillis()
-        val due = PlantStore.load(ctx).filter { fireTime(ctx, it) <= now + 60_000L }
+        val due = PlantStore.load(ctx).filter { it.waterReminders && fireTime(ctx, it) <= now + 60_000L }
         if (due.isNotEmpty()) {
             notify(ctx, due)
             val ids = due.map { it.id }.toSet()
@@ -161,5 +161,6 @@ class ActionReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         Reminders.reschedule(context)
+        Meteo.scheduleAlarm(context)
     }
 }

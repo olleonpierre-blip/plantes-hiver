@@ -34,6 +34,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -81,6 +83,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,6 +101,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.roundToInt
 
 // ---------- Thème ----------
 
@@ -130,15 +134,28 @@ private sealed interface Screen {
     object Options : Screen
 }
 
-@Composable
-fun App(
-    plants: List<Plant>,
-    onSave: (Plant) -> Unit,
-    onDelete: (Plant) -> Unit,
-    onWater: (Plant) -> Unit,
-    onRestore: (Plant) -> Unit,
-    onSettingsChanged: () -> Unit
+data class AppState(
+    val plants: List<Plant>,
+    val forecasts: Map<String, Forecast>,
+    val defaultCommune: Commune?,
+    val weatherLoading: Boolean
 ) {
+    fun forecastFor(commune: Commune?): Forecast? = (commune ?: defaultCommune)?.let { forecasts[it.key] }
+}
+
+class AppActions(
+    val onSave: (Plant) -> Unit,
+    val onDelete: (Plant) -> Unit,
+    val onWater: (Plant) -> Unit,
+    val onRestore: (Plant) -> Unit,
+    val onMove: (Plant, Place) -> Unit,
+    val onSettingsChanged: () -> Unit,
+    val onDefaultCommune: (Commune) -> Unit,
+    val onRefreshWeather: () -> Unit
+)
+
+@Composable
+fun App(state: AppState, actions: AppActions) {
     val ctx = LocalContext.current
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
 
@@ -154,26 +171,22 @@ fun App(
 
     when (val s = screen) {
         is Screen.Home -> HomeScreen(
-            plants = plants,
+            state = state,
+            actions = actions,
             onAdd = { screen = Screen.Edit(null) },
             onOpen = { screen = Screen.Edit(it) },
-            onSettings = { screen = Screen.Options },
-            onWater = onWater,
-            onRestore = onRestore
+            onSettings = { screen = Screen.Options }
         )
         is Screen.Edit -> EditScreen(
             original = s.plant,
+            state = state,
             onBack = { screen = Screen.Home },
-            onSave = { onSave(it); screen = Screen.Home },
-            onDelete = { onDelete(it); screen = Screen.Home }
+            onSave = { actions.onSave(it); screen = Screen.Home },
+            onDelete = { actions.onDelete(it); screen = Screen.Home }
         )
         is Screen.Options -> {
             BackHandler { screen = Screen.Home }
-            SettingsScreen(
-                plants = plants,
-                onBack = { screen = Screen.Home },
-                onChanged = onSettingsChanged
-            )
+            SettingsScreen(state = state, actions = actions, onBack = { screen = Screen.Home })
         }
     }
 }
@@ -182,31 +195,40 @@ fun App(
 
 @Composable
 private fun HomeScreen(
-    plants: List<Plant>,
+    state: AppState,
+    actions: AppActions,
     onAdd: () -> Unit,
     onOpen: (Plant) -> Unit,
-    onSettings: () -> Unit,
-    onWater: (Plant) -> Unit,
-    onRestore: (Plant) -> Unit
+    onSettings: () -> Unit
 ) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var showCommune by remember { mutableStateOf(false) }
     val today = LocalDate.now()
-    val due = plants.filter { it.isDue(today) }.sortedBy { it.daysLeft(today) }
-    val later = plants.filterNot { it.isDue(today) }.sortedBy { it.daysLeft(today) }
+    val plants = state.plants
+    val advices = plants.associate { it.id to Advisor.advise(it, state.forecastFor(it.commune), today) }
 
-    val water: (Plant) -> Unit = { p ->
-        onWater(p)
+    val cold = plants.filter { advices[it.id]?.level == AdviceLevel.DANGER }
+    val inside = plants.filter { it.place == Place.INSIDE }
+    val due = inside.filter { it.isDue(today) }.sortedBy { it.daysLeft(today) }
+    val later = inside.filterNot { it.isDue(today) }.sortedBy { it.daysLeft(today) }
+    val outside = plants.filter { it.place == Place.OUTSIDE && it !in cold }
+
+    fun undoable(p: Plant, message: String) {
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
-            val next = LocalDate.now().plusDays(p.intervalDays.toLong())
-            val r = snackbar.showSnackbar(
-                message = "${p.name} arrosée. Prochaine fois : ${next.format(dateFr)}",
-                actionLabel = "Annuler",
-                duration = SnackbarDuration.Short
-            )
-            if (r == SnackbarResult.ActionPerformed) onRestore(p)
+            val r = snackbar.showSnackbar(message = message, actionLabel = "Annuler", duration = SnackbarDuration.Short)
+            if (r == SnackbarResult.ActionPerformed) actions.onRestore(p)
         }
+    }
+    val water: (Plant) -> Unit = { p ->
+        actions.onWater(p)
+        val next = LocalDate.now().plusDays(p.intervalDays.toLong())
+        undoable(p, "${p.name} arrosée. Prochaine fois : ${next.format(dateFr)}")
+    }
+    val move: (Plant, Place) -> Unit = { p, pl ->
+        actions.onMove(p, pl)
+        undoable(p, if (pl == Place.INSIDE) "${p.name} rentrée 🏠" else "${p.name} sortie 🌳")
     }
 
     Scaffold(
@@ -228,41 +250,111 @@ private fun HomeScreen(
         },
         snackbarHost = { SnackbarHost(snackbar) }
     ) { pad ->
-        if (plants.isEmpty()) {
-            Column(
-                Modifier.fillMaxSize().padding(pad).padding(32.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text("🪴", fontSize = 72.sp)
-                Spacer(Modifier.height(16.dp))
-                Text("Aucune plante pour l'instant", style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Ajoute les plantes que tu as rentrées pour l'hiver : je te préviendrai quand elles auront soif.",
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(
-                    start = 16.dp, end = 16.dp,
-                    top = pad.calculateTopPadding() + 12.dp,
-                    bottom = pad.calculateBottomPadding() + 96.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (due.isNotEmpty()) {
-                    item { SectionTitle("💧 À arroser (${due.size})") }
-                    items(due, key = { it.id }) { PlantCard(it, today, onOpen, water) }
+        LazyColumn(
+            contentPadding = PaddingValues(
+                start = 16.dp, end = 16.dp,
+                top = pad.calculateTopPadding() + 12.dp,
+                bottom = pad.calculateBottomPadding() + 96.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item { WeatherBanner(state, onPick = { showCommune = true }) }
+            if (plants.isEmpty()) {
+                item {
+                    Column(
+                        Modifier.fillMaxWidth().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("🪴", fontSize = 72.sp)
+                        Spacer(Modifier.height(16.dp))
+                        Text("Aucune plante pour l'instant", style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Ajoute tes plantes : je te rappelle l'arrosage et je surveille le froid pour celles qui sont dehors.",
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                if (later.isNotEmpty()) {
-                    item { SectionTitle("😌 Plus tard") }
-                    items(later, key = { it.id }) { PlantCard(it, today, onOpen, water) }
+            }
+            if (cold.isNotEmpty()) {
+                item { SectionTitle("🥶 À rentrer (${cold.size})") }
+                items(cold, key = { it.id }) { PlantCard(it, advices[it.id], today, onOpen, water, move) }
+            }
+            if (due.isNotEmpty()) {
+                item { SectionTitle("💧 À arroser (${due.size})") }
+                items(due, key = { it.id }) { PlantCard(it, advices[it.id], today, onOpen, water, move) }
+            }
+            if (later.isNotEmpty()) {
+                item { SectionTitle("🏠 Rentrées") }
+                items(later, key = { it.id }) { PlantCard(it, advices[it.id], today, onOpen, water, move) }
+            }
+            if (outside.isNotEmpty()) {
+                item { SectionTitle("🌳 Dehors") }
+                items(outside, key = { it.id }) { PlantCard(it, advices[it.id], today, onOpen, water, move) }
+            }
+        }
+    }
+
+    if (showCommune) {
+        CommuneDialog(
+            onDismiss = { showCommune = false },
+            onPick = { actions.onDefaultCommune(it); showCommune = false }
+        )
+    }
+}
+
+@Composable
+private fun WeatherBanner(state: AppState, onPick: () -> Unit) {
+    val c = state.defaultCommune
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (c == null) {
+                Text("📍 Choisis ta commune pour activer les alertes météo", fontWeight = FontWeight.SemiBold)
+                Button(onClick = onPick, modifier = Modifier.fillMaxWidth()) { Text("Choisir ma commune") }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("📍 ${c.name}", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    if (state.weatherLoading) {
+                        Text("actualisation…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                val days = state.forecastFor(null)?.fromToday()?.take(7).orEmpty()
+                if (days.isEmpty()) {
+                    Text("Météo pas encore disponible", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        days.forEach { DayBox(it, Modifier.weight(1f)) }
+                    }
                 }
             }
         }
+    }
+}
+
+private val dayShort: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE", Locale.FRENCH)
+
+@Composable
+private fun DayBox(d: DayWeather, modifier: Modifier) {
+    val min = d.tmin
+    val frost = min != null && min <= 0.0
+    Column(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (frost) Color(0xFFBBDEFB) else Color.White)
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(d.date.format(dayShort).removeSuffix("."), fontSize = 11.sp)
+        Text(
+            if (min == null) "–" else "${min.roundToInt()}°",
+            fontWeight = FontWeight.Bold,
+            color = if (frost) Color(0xFF0D47A1) else Color.Unspecified
+        )
+        Text(d.tmax?.let { "${it.roundToInt()}°" } ?: "–", fontSize = 11.sp, color = Color(0xFFBF360C))
     }
 }
 
@@ -277,16 +369,34 @@ private fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun PlantCard(p: Plant, today: LocalDate, onOpen: (Plant) -> Unit, onWater: (Plant) -> Unit) {
-    val d = p.daysLeft(today)
-    val status: String
-    val color: Color
-    when {
-        d < 0 -> { status = "En retard de ${-d} j"; color = Late }
-        d == 0L -> { status = "Aujourd'hui"; color = Today }
-        d == 1L -> { status = "Demain"; color = Green }
-        else -> { status = "Dans $d jours"; color = Green }
+private fun AdviceLine(advice: Advice?) {
+    if (advice == null) return
+    val (emoji, color) = when (advice.level) {
+        AdviceLevel.DANGER -> "🥶" to Late
+        AdviceLevel.WATCH -> "⚠️" to Today
+        AdviceLevel.OK -> "✅" to Green
+        AdviceLevel.GO_OUT -> "🌱" to Green
+        AdviceLevel.STAY_IN -> "🏠" to Color(0xFF616161)
+        AdviceLevel.UNKNOWN -> "☁️" to Color(0xFF9E9E9E)
     }
+    Text(
+        "$emoji ${advice.text}",
+        color = color,
+        style = MaterialTheme.typography.bodySmall,
+        fontWeight = if (advice.level == AdviceLevel.DANGER) FontWeight.Bold else FontWeight.Normal
+    )
+}
+
+@Composable
+private fun PlantCard(
+    p: Plant,
+    advice: Advice?,
+    today: LocalDate,
+    onOpen: (Plant) -> Unit,
+    onWater: (Plant) -> Unit,
+    onMove: (Plant, Place) -> Unit
+) {
+    val d = p.daysLeft(today)
     Card(
         onClick = { onOpen(p) },
         modifier = Modifier.fillMaxWidth(),
@@ -305,37 +415,130 @@ private fun PlantCard(p: Plant, today: LocalDate, onOpen: (Plant) -> Unit, onWat
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    "${p.species.name} · pot ${p.pot.label} · ${formatMl(p.waterMl)}",
+                    "${p.place.emoji} ${p.species.name} · pot ${p.pot.label} · ${formatMl(p.waterMl)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(4.dp))
-                Text(status, color = color, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = { p.waterLevel(today) },
-                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                    color = Water,
-                    trackColor = Color(0xFFE3F2FD)
-                )
+                if (p.waterReminders) {
+                    val status: String
+                    val color: Color
+                    when {
+                        d < 0 -> { status = "💧 En retard de ${-d} j"; color = Late }
+                        d == 0L -> { status = "💧 Aujourd'hui"; color = Today }
+                        d == 1L -> { status = "💧 Demain"; color = Green }
+                        else -> { status = "💧 Dans $d jours"; color = Green }
+                    }
+                    Text(status, color = color, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { p.waterLevel(today) },
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                        color = Water,
+                        trackColor = Color(0xFFE3F2FD)
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                AdviceLine(advice)
             }
             Spacer(Modifier.width(10.dp))
-            if (d <= 0) {
-                Button(
-                    onClick = { onWater(p) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Water),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                ) { Text("💧 Arrosée") }
-            } else {
-                OutlinedButton(
-                    onClick = { onWater(p) },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                ) { Text("💧") }
+            when {
+                p.place == Place.OUTSIDE -> {
+                    val urgent = advice?.level == AdviceLevel.DANGER
+                    Button(
+                        onClick = { onMove(p, Place.INSIDE) },
+                        colors = ButtonDefaults.buttonColors(containerColor = if (urgent) Late else Green),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    ) { Text("🏠 Rentrer") }
+                }
+                advice?.level == AdviceLevel.GO_OUT && d > 0 -> {
+                    Button(
+                        onClick = { onMove(p, Place.OUTSIDE) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Green),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    ) { Text("🌳 Sortir") }
+                }
+                d <= 0 -> {
+                    Button(
+                        onClick = { onWater(p) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Water),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) { Text("💧 Arrosée") }
+                }
+                else -> {
+                    OutlinedButton(
+                        onClick = { onWater(p) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    ) { Text("💧") }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun CommuneDialog(onDismiss: () -> Unit, onPick: (Commune) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<Commune>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun search() {
+        if (query.trim().length < 2 || loading) return
+        loading = true
+        error = null
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { GeoApi.search(query) } }
+            loading = false
+            r.onSuccess {
+                results = it
+                if (it.isEmpty()) error = "Aucune commune trouvée"
+            }.onFailure {
+                error = "Recherche impossible : vérifie la connexion"
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } },
+        title = { Text("Choisir la commune") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Nom ou code postal") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { search() })
+                )
+                Button(onClick = { search() }, enabled = !loading, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (loading) "Recherche…" else "🔍 Rechercher")
+                }
+                val err = error
+                if (err != null) Text(err, color = Late)
+                Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                    results.forEach { c ->
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onPick(c) }
+                                .padding(vertical = 10.dp)
+                        ) {
+                            Text(c.name, fontWeight = FontWeight.SemiBold)
+                            Text(c.postal, style = MaterialTheme.typography.bodySmall)
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        }
+    )
 }
 
 @Composable
@@ -373,6 +576,7 @@ private fun PlantThumb(path: String?, emoji: String, size: Dp, modifier: Modifie
 @Composable
 private fun EditScreen(
     original: Plant?,
+    state: AppState,
     onBack: () -> Unit,
     onSave: (Plant) -> Unit,
     onDelete: (Plant) -> Unit
@@ -383,7 +587,9 @@ private fun EditScreen(
     var name by remember { mutableStateOf(original?.name ?: "") }
     var speciesId by remember { mutableStateOf(original?.speciesId ?: "autre") }
     var pot by remember { mutableStateOf(original?.pot ?: PotSize.M) }
-    var place by remember { mutableStateOf(original?.place ?: Place.COOL) }
+    var place by remember { mutableStateOf(original?.place ?: Place.INSIDE) }
+    var commune by remember { mutableStateOf(original?.commune) }
+    var showCommune by remember { mutableStateOf(false) }
     var custom by remember { mutableStateOf(original?.customDays != null) }
     var customDays by remember { mutableStateOf(original?.intervalDays ?: 10) }
     var photo by remember { mutableStateOf(original?.photoPath) }
@@ -512,27 +718,22 @@ private fun EditScreen(
                 }
             }
 
-            // Lieu d'hivernage
-            Label("Où passe-t-elle l'hiver ?")
+            // Emplacement
+            Label("Emplacement")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Place.values().forEach { pl ->
                     val content: @Composable () -> Unit = {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(pl.label, fontWeight = FontWeight.Bold, fontSize = 13.sp, textAlign = TextAlign.Center)
-                            Text(pl.detail, fontSize = 11.sp)
-                        }
+                        Text("${pl.emoji} ${pl.label}", fontWeight = FontWeight.Bold)
                     }
                     if (pl == place) {
                         Button(
                             onClick = { place = pl; if (custom) customDays = computedInterval(species, pot, pl) },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(6.dp)
+                            modifier = Modifier.weight(1f)
                         ) { content() }
                     } else {
                         OutlinedButton(
                             onClick = { place = pl; if (custom) customDays = computedInterval(species, pot, pl) },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(6.dp)
+                            modifier = Modifier.weight(1f)
                         ) { content() }
                     }
                 }
@@ -551,8 +752,55 @@ private fun EditScreen(
                 }
             }
 
-            // Fréquence
+            // Commune et météo
+            val effective = commune ?: state.defaultCommune
+            Label("Commune (météo)")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (effective == null) "Aucune commune choisie"
+                    else "📍 ${effective.name}" + if (commune == null) " (par défaut)" else "",
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { showCommune = true }) { Text("Changer") }
+            }
+            if (commune != null && state.defaultCommune != null) {
+                TextButton(onClick = { commune = null }) { Text("Revenir à la commune par défaut") }
+            }
             Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFF1F8E9)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "🌡️ Supporte jusqu'à ${species.minTemp} °C · alerte sous ${Advisor.deg(Advisor.threshold(species))}",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    val forecast = state.forecastFor(commune)
+                    if (effective != null && forecast == null) {
+                        Text("Météo chargée après l'enregistrement.", style = MaterialTheme.typography.bodySmall)
+                    } else if (effective != null) {
+                        val preview = Plant(
+                            id = "", name = name, speciesId = speciesId, pot = pot, place = place,
+                            commune = commune, customDays = null, photoPath = null,
+                            lastWatered = System.currentTimeMillis(), snoozeUntil = null
+                        )
+                        AdviceLine(Advisor.advise(preview, forecast))
+                    }
+                }
+            }
+
+            // Fréquence
+            if (place == Place.OUTSIDE) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "🌧️ Dehors : pas de rappel d'arrosage pour l'instant. La prochaine version le calculera d'après la pluie et l'évaporation de ta commune.",
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -614,6 +862,7 @@ private fun EditScreen(
                             speciesId = speciesId,
                             pot = pot,
                             place = place,
+                            commune = commune,
                             customDays = if (custom) customDays else null,
                             photoPath = photo,
                             lastWatered = lastWatered,
@@ -657,7 +906,7 @@ private fun EditScreen(
                             Column {
                                 Text(s.name, fontWeight = if (s.id == speciesId) FontWeight.Bold else FontWeight.Normal)
                                 Text(
-                                    "≈ tous les ${s.days(place)} j (pot M, ${place.label.lowercase()})",
+                                    "≈ tous les ${s.coolDays} j rentrée (pot M) · supporte ${s.minTemp} °C",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -667,6 +916,13 @@ private fun EditScreen(
                     }
                 }
             }
+        )
+    }
+
+    if (showCommune) {
+        CommuneDialog(
+            onDismiss = { showCommune = false },
+            onPick = { commune = it; showCommune = false }
         )
     }
 
@@ -721,8 +977,11 @@ private fun Stepper(value: Int, range: IntRange, step: Int, label: String, onCha
 // ---------- Réglages ----------
 
 @Composable
-private fun SettingsScreen(plants: List<Plant>, onBack: () -> Unit, onChanged: () -> Unit) {
+private fun SettingsScreen(state: AppState, actions: AppActions, onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val plants = state.plants
+    val onChanged = actions.onSettingsChanged
+    var showCommune by remember { mutableStateOf(false) }
     var hour by remember { mutableStateOf(Prefs.hour(ctx)) }
     var minute by remember { mutableStateOf(Prefs.minute(ctx)) }
 
@@ -771,6 +1030,32 @@ private fun SettingsScreen(plants: List<Plant>, onBack: () -> Unit, onChanged: (
 
             HorizontalDivider()
 
+            Label("Commune par défaut (météo)")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(state.defaultCommune?.let { "📍 ${it.name}" } ?: "Aucune", modifier = Modifier.weight(1f))
+                TextButton(onClick = { showCommune = true }) {
+                    Text(if (state.defaultCommune == null) "Choisir" else "Changer")
+                }
+            }
+            OutlinedButton(
+                onClick = {
+                    actions.onRefreshWeather()
+                    Toast.makeText(ctx, "Vérification lancée", Toast.LENGTH_SHORT).show()
+                },
+                enabled = state.defaultCommune != null && !state.weatherLoading,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(if (state.weatherLoading) "Vérification…" else "🌦️ Vérifier la météo maintenant") }
+            Text(
+                "Vérification automatique chaque soir vers ${Meteo.CHECK_HOUR} h. Alerte si une plante dehors risque " +
+                    "moins que sa température limite + ${Advisor.MARGIN.roundToInt()} °C dans les ${Advisor.ALERT_DAYS} jours. " +
+                    "« Peut ressortir » de mars à juin si rien de tel sur ${Advisor.OUT_DAYS} jours. " +
+                    "Prévisions : Open-Meteo. Communes : geo.api.gouv.fr.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            HorizontalDivider()
+
             Button(onClick = { testNotification(ctx, plants) }, modifier = Modifier.fillMaxWidth()) {
                 Text("🔔 Envoyer une notification de test")
             }
@@ -798,6 +1083,17 @@ private fun SettingsScreen(plants: List<Plant>, onBack: () -> Unit, onChanged: (
             )
         }
     }
+
+    SettingsCommuneDialog(
+        show = showCommune,
+        onDismiss = { showCommune = false },
+        onPick = { actions.onDefaultCommune(it); showCommune = false }
+    )
+}
+
+@Composable
+private fun SettingsCommuneDialog(show: Boolean, onDismiss: () -> Unit, onPick: (Commune) -> Unit) {
+    if (show) CommuneDialog(onDismiss = onDismiss, onPick = onPick)
 }
 
 private fun testNotification(ctx: Context, plants: List<Plant>) {

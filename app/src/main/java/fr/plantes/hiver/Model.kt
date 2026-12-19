@@ -8,6 +8,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -22,10 +23,34 @@ enum class PotSize(val label: String, val detail: String, val factor: Double, va
     XL("XL", "> 30 cm", 1.5, 15.0)
 }
 
-/** Où la plante passe l'hiver. waterShare = part du volume du pot à apporter. */
-enum class Place(val label: String, val detail: String, val waterShare: Double) {
-    COOL("Garage / pièce fraîche", "5-10 °C", 0.15),
-    WARM("Pièce chauffée", "18-22 °C", 0.25)
+/**
+ * Emplacement de la plante. Rentrée = abri frais type garage (5-10 °C).
+ * waterShare = part du volume du pot à apporter par arrosage.
+ */
+enum class Place(val label: String, val emoji: String, val waterShare: Double) {
+    INSIDE("Rentrée", "🏠", 0.15),
+    OUTSIDE("Dehors", "🌳", 0.25)
+}
+
+/** Commune française (geo.api.gouv.fr). */
+data class Commune(val name: String, val code: String, val postal: String, val lat: Double, val lon: Double) {
+    /** Clé de cache météo : ~1 km de précision suffit. */
+    val key: String get() = String.format(Locale.US, "%.2f_%.2f", lat, lon)
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("name", name); put("code", code); put("postal", postal); put("lat", lat); put("lon", lon)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject?): Commune? = try {
+            if (o == null) null else Commune(
+                o.getString("name"), o.optString("code"), o.optString("postal"),
+                o.getDouble("lat"), o.getDouble("lon")
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
 }
 
 /**
@@ -44,7 +69,7 @@ data class Species(
     val dry: Boolean,
     val tip: String
 ) {
-    fun days(place: Place): Int = if (place == Place.COOL) coolDays else warmDays
+    fun days(place: Place): Int = if (place == Place.INSIDE) coolDays else warmDays
 }
 
 object Catalog {
@@ -107,10 +132,10 @@ fun estimatedMl(species: Species, pot: PotSize, place: Place): Int {
 }
 
 fun formatMl(ml: Int): String =
-    if (ml < 1000) "≈ $ml ml" else "≈ " + String.format(java.util.Locale.FRENCH, "%.2f", ml / 1000.0).trimEnd('0').trimEnd(',') + " L"
+    if (ml < 1000) "≈ $ml ml" else "≈ " + String.format(Locale.FRENCH, "%.2f", ml / 1000.0).trimEnd('0').trimEnd(',') + " L"
 
 /** Vrai si la plante risque de souffrir du froid à cet endroit (garage 5-10 °C). */
-fun tooCold(species: Species, place: Place): Boolean = place == Place.COOL && species.minTemp > 5
+fun tooCold(species: Species, place: Place): Boolean = place == Place.INSIDE && species.minTemp > 5
 
 data class Plant(
     val id: String,
@@ -118,6 +143,7 @@ data class Plant(
     val speciesId: String,
     val pot: PotSize,
     val place: Place,
+    val commune: Commune?,     // null = commune par défaut des réglages
     val customDays: Int?,      // intervalle forcé à la main (null = calculé)
     val photoPath: String?,
     val lastWatered: Long,     // epoch ms
@@ -127,6 +153,11 @@ data class Plant(
     val intervalDays: Int get() = customDays ?: computedInterval(species, pot, place)
     val waterMl: Int get() = estimatedMl(species, pot, place)
 
+    /** Rappels d'arrosage : seulement pour les plantes rentrées (dehors : calcul météo à venir). */
+    val waterReminders: Boolean get() = place == Place.INSIDE
+
+    fun communeOrDefault(ctx: Context): Commune? = commune ?: Prefs.defaultCommune(ctx)
+
     fun lastWateredDate(): LocalDate =
         Instant.ofEpochMilli(lastWatered).atZone(ZoneId.systemDefault()).toLocalDate()
 
@@ -135,7 +166,7 @@ data class Plant(
     fun daysLeft(today: LocalDate = LocalDate.now()): Long =
         ChronoUnit.DAYS.between(today, nextDueDate())
 
-    fun isDue(today: LocalDate = LocalDate.now()): Boolean = daysLeft(today) <= 0
+    fun isDue(today: LocalDate = LocalDate.now()): Boolean = waterReminders && daysLeft(today) <= 0
 
     /** 1 = vient d'être arrosée, 0 = à arroser. */
     fun waterLevel(today: LocalDate = LocalDate.now()): Float {
@@ -183,6 +214,7 @@ object PlantStore {
         put("species", p.speciesId)
         put("pot", p.pot.name)
         put("place", p.place.name)
+        p.commune?.let { put("commune", it.toJson()) }
         put("lastWatered", p.lastWatered)
         p.customDays?.let { put("customDays", it) }
         p.photoPath?.let { put("photo", it) }
@@ -194,7 +226,9 @@ object PlantStore {
         name = o.optString("name", "Plante"),
         speciesId = o.optString("species", "autre"),
         pot = runCatching { PotSize.valueOf(o.optString("pot", "M")) }.getOrDefault(PotSize.M),
-        place = runCatching { Place.valueOf(o.optString("place", "COOL")) }.getOrDefault(Place.COOL),
+        // anciennes versions : COOL / WARM = rentrée
+        place = if (o.optString("place") == "OUTSIDE") Place.OUTSIDE else Place.INSIDE,
+        commune = Commune.fromJson(o.optJSONObject("commune")),
         customDays = if (o.has("customDays")) o.getInt("customDays") else null,
         photoPath = if (o.has("photo")) o.getString("photo") else null,
         lastWatered = o.optLong("lastWatered", System.currentTimeMillis()),
@@ -208,5 +242,18 @@ object Prefs {
     fun minute(ctx: Context): Int = sp(ctx).getInt("minute", 0)
     fun setTime(ctx: Context, hour: Int, minute: Int) {
         sp(ctx).edit().putInt("hour", hour).putInt("minute", minute).apply()
+    }
+
+    fun defaultCommune(ctx: Context): Commune? =
+        sp(ctx).getString("commune", null)?.let { runCatching { Commune.fromJson(JSONObject(it)) }.getOrNull() }
+
+    fun setDefaultCommune(ctx: Context, c: Commune) {
+        sp(ctx).edit().putString("commune", c.toJson().toString()).apply()
+    }
+
+    /** Dernier jour (epochDay) où on a signalé « peut ressortir » pour cette plante. */
+    fun outNotifiedDay(ctx: Context, plantId: String): Long = sp(ctx).getLong("out_$plantId", 0L)
+    fun setOutNotifiedDay(ctx: Context, plantId: String, day: Long) {
+        sp(ctx).edit().putLong("out_$plantId", day).apply()
     }
 }
